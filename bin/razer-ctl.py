@@ -9,6 +9,7 @@ import os
 import glob
 import json
 import fcntl
+import select
 import subprocess
 import time
 import struct
@@ -428,9 +429,11 @@ def set_hardware_leds(num_lock=True, caps_lock=False, scroll_lock=False):
     for path in get_razer_hidraw_nodes():
         try:
             fd = os.open(path, os.O_RDWR | os.O_NONBLOCK)
-            fcntl.ioctl(fd, HIDIOCSOUTPUT_2, buf)
-            os.close(fd)
-            success = True
+            try:
+                fcntl.ioctl(fd, HIDIOCSOUTPUT_2, buf)
+                success = True
+            finally:
+                os.close(fd)
         except Exception:
             pass
     return success
@@ -454,19 +457,21 @@ def inject_key_event(key_code):
     for node in nodes:
         try:
             fd = os.open(node, os.O_RDWR | os.O_NONBLOCK)
-            t = time.time()
-            tv_sec = int(t)
-            tv_usec = int((t - tv_sec) * 1000000)
-            
-            # Key Down
-            os.write(fd, struct.pack("llHHi", tv_sec, tv_usec, 1, key_code, 1))
-            os.write(fd, struct.pack("llHHi", tv_sec, tv_usec, 0, 0, 0))
-            time.sleep(0.04)
-            # Key Up
-            os.write(fd, struct.pack("llHHi", tv_sec, tv_usec, 1, key_code, 0))
-            os.write(fd, struct.pack("llHHi", tv_sec, tv_usec, 0, 0, 0))
-            os.close(fd)
-            success = True
+            try:
+                t = time.time()
+                tv_sec = int(t)
+                tv_usec = int((t - tv_sec) * 1000000)
+
+                # Key Down
+                os.write(fd, struct.pack("llHHi", tv_sec, tv_usec, 1, key_code, 1))
+                os.write(fd, struct.pack("llHHi", tv_sec, tv_usec, 0, 0, 0))
+                time.sleep(0.04)
+                # Key Up
+                os.write(fd, struct.pack("llHHi", tv_sec, tv_usec, 1, key_code, 0))
+                os.write(fd, struct.pack("llHHi", tv_sec, tv_usec, 0, 0, 0))
+                success = True
+            finally:
+                os.close(fd)
         except Exception:
             pass
     return success
@@ -485,12 +490,12 @@ def cmd_toggle_key(key_name):
     if code:
         success = inject_key_event(code)
     if not success and subprocess.call(["which", "wtype"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) == 0:
-        subprocess.call(["wtype", "-k", key_name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        success = (subprocess.call(["wtype", "-k", key_name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) == 0)
         
     time.sleep(0.08)
     locks = get_lock_states()
     set_hardware_leds(locks["num_lock"], locks["caps_lock"], locks["scroll_lock"])
-    print(json.dumps({"success": True, "key": key_name, "locks": locks}))
+    print(json.dumps({"success": success, "key": key_name, "locks": locks}))
 
 def cmd_set_lang(lang):
     if lang not in ["fr", "en", "ja"]:
@@ -500,9 +505,80 @@ def cmd_set_lang(lang):
     save_cached_state(state)
     print(json.dumps({"success": True, "lang": lang}))
 
+def _file_mtime(path):
+    try:
+        return os.stat(path).st_mtime
+    except OSError:
+        return -1.0
+
+def cmd_watch(fast_interval=0.6, slow_interval=3.0):
+    last_hidraw_nodes = None
+    devices = []
+    last_cache_mtime = -2.0
+    state = load_cached_state()
+    interval = slow_interval
+
+    while True:
+        hidraw_nodes = sorted(glob.glob("/sys/class/hidraw/hidraw*"))
+        if hidraw_nodes != last_hidraw_nodes:
+            devices = scan_razer_devices()
+            last_hidraw_nodes = hidraw_nodes
+
+        cur_mtime = _file_mtime(CACHE_FILE)
+        if cur_mtime != last_cache_mtime:
+            state = load_cached_state()
+            last_cache_mtime = cur_mtime
+
+        locks = get_lock_states()
+        result = {
+            "connected": len(devices) > 0,
+            "count": len(devices),
+            "devices": devices,
+            "active_device": devices[0] if devices else None,
+            "state": state,
+            "locks": locks,
+        }
+        sys.stdout.write(json.dumps(result, separators=(",", ":")) + "\n")
+        sys.stdout.flush()
+
+        deadline = time.monotonic() + interval
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            readable, _, _ = select.select([sys.stdin], [], [], remaining)
+            if not readable:
+                break
+            line = sys.stdin.readline()
+            if not line:
+                return
+            cmd = line.strip().lower()
+            if cmd == "fast":
+                interval = fast_interval
+                break
+            if cmd == "slow":
+                interval = slow_interval
+                break
+            if cmd == "refresh":
+                break
+
 def main():
     if len(sys.argv) < 2 or sys.argv[1] == "status":
         cmd_status()
+    elif sys.argv[1] == "watch":
+        fast = 0.6
+        slow = 3.0
+        i = 2
+        while i + 1 < len(sys.argv):
+            if sys.argv[i] == "--fast":
+                fast = float(sys.argv[i + 1])
+            elif sys.argv[i] == "--slow":
+                slow = float(sys.argv[i + 1])
+            i += 2
+        try:
+            cmd_watch(fast_interval=fast, slow_interval=slow)
+        except KeyboardInterrupt:
+            pass
     elif sys.argv[1] == "set-brightness" and len(sys.argv) > 2:
         cmd_set_brightness(sys.argv[2])
     elif sys.argv[1] == "set-mode" and len(sys.argv) > 2:

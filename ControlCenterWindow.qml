@@ -38,6 +38,8 @@ FloatingWindow {
   property int maxKro: 0
   property string lastKeyName: "—"
   property var testedKeySet: ({})
+  property var activeKeyLabels: ({})
+  property var testedKeyLabels: ({})
 
   // Console Logs
   property var logEntries: []
@@ -56,7 +58,53 @@ FloatingWindow {
     maxKro = 0
     lastKeyName = "—"
     testedKeySet = {}
+    activeKeyLabels = {}
+    testedKeyLabels = {}
     addLog(currentLang === "fr" ? "Testeur de matrice réinitialisé." : (currentLang === "ja" ? "キーマトリクステストをリセットしました。" : "Key matrix tester reset."), "info")
+  }
+
+  function keyToMatrixLabel(event) {
+    var k = event.key
+    if (k === Qt.Key_Escape) return "ESC"
+    if (k >= Qt.Key_F1 && k <= Qt.Key_F12) return "F" + (k - Qt.Key_F1 + 1)
+    if (k === Qt.Key_QuoteLeft || k === Qt.Key_AsciiTilde) return "~"
+    if (k === Qt.Key_Backspace) return "⌫"
+    if (k === Qt.Key_Tab || k === Qt.Key_Backtab) return "TAB"
+    if (k === Qt.Key_CapsLock) return "CAPS"
+    if (k === Qt.Key_Return || k === Qt.Key_Enter) return "ENTER"
+    if (k === Qt.Key_Shift) return "SHIFT"
+    if (k === Qt.Key_Control) return "CTRL"
+    if (k === Qt.Key_Meta || k === Qt.Key_Super_L || k === Qt.Key_Super_R) return "WIN"
+    if (k === Qt.Key_Alt || k === Qt.Key_AltGr) return "ALT"
+    if (k === Qt.Key_Space) return "SPACE"
+    if (k === Qt.Key_Minus) return "-"
+    if (k === Qt.Key_Equal) return "="
+    if (k === Qt.Key_BracketLeft) return "["
+    if (k === Qt.Key_BracketRight) return "]"
+    if (k === Qt.Key_Backslash) return "\\"
+    if (k === Qt.Key_Semicolon) return ";"
+    if (k === Qt.Key_Apostrophe) return "'"
+    if (k === Qt.Key_Comma) return ","
+    if (k === Qt.Key_Period) return "."
+    if (k === Qt.Key_Slash) return "/"
+    if (k >= Qt.Key_0 && k <= Qt.Key_9) return String.fromCharCode(k)
+    if (k >= Qt.Key_A && k <= Qt.Key_Z) return String.fromCharCode(k)
+    var txt = (event.text || "").toUpperCase()
+    return txt.length === 1 ? txt : ""
+  }
+
+  function keyBgColor(label) {
+    if (activeKeyLabels[label]) return "#00e756"
+    if (label === "CAPS" && pluginRoot && pluginRoot.capsLock) return "#00e756"
+    if (testedKeyLabels[label]) return "#143820"
+    return "#1e293b"
+  }
+
+  function keyFgColor(label, defaultColor) {
+    if (activeKeyLabels[label]) return "#000000"
+    if (label === "CAPS" && pluginRoot && pluginRoot.capsLock) return "#000000"
+    if (testedKeyLabels[label]) return "#00e756"
+    return defaultColor
   }
 
   Component.onCompleted: {
@@ -80,6 +128,7 @@ FloatingWindow {
 
       var kCode = event.key
       var keyId = event.nativeScanCode ? ("SCAN_" + event.nativeScanCode) : ("KEY_" + kCode)
+      var label = rootWindow.keyToMatrixLabel(event)
 
       var newActive = Object.assign({}, rootWindow.activeKeySet)
       newActive[keyId] = true
@@ -89,24 +138,38 @@ FloatingWindow {
       newTested[keyId] = true
       rootWindow.testedKeySet = newTested
 
+      if (label !== "") {
+        var newActiveLabels = Object.assign({}, rootWindow.activeKeyLabels)
+        newActiveLabels[label] = true
+        rootWindow.activeKeyLabels = newActiveLabels
+
+        var newTestedLabels = Object.assign({}, rootWindow.testedKeyLabels)
+        newTestedLabels[label] = true
+        rootWindow.testedKeyLabels = newTestedLabels
+      }
+
       var count = Object.keys(newActive).length
       rootWindow.activeKeyCount = count
       if (count > rootWindow.maxKro) rootWindow.maxKro = count
 
       rootWindow.lastKeyName = event.text ? ("'" + event.text + "' (0x" + kCode.toString(16).toUpperCase() + ")") : ("KEY_0x" + kCode.toString(16).toUpperCase())
-
-      if (pluginRoot) pluginRoot.refresh()
     }
 
     Keys.onReleased: function(event) {
       var kCode = event.key
       var keyId = event.nativeScanCode ? ("SCAN_" + event.nativeScanCode) : ("KEY_" + kCode)
+      var label = rootWindow.keyToMatrixLabel(event)
+
       var newActive = Object.assign({}, rootWindow.activeKeySet)
       delete newActive[keyId]
       rootWindow.activeKeySet = newActive
       rootWindow.activeKeyCount = Object.keys(newActive).length
 
-      if (pluginRoot) pluginRoot.refresh()
+      if (label !== "") {
+        var newActiveLabels = Object.assign({}, rootWindow.activeKeyLabels)
+        delete newActiveLabels[label]
+        rootWindow.activeKeyLabels = newActiveLabels
+      }
     }
 
     // --- Window Root Container ---
@@ -316,6 +379,7 @@ FloatingWindow {
               border.color: "#2d3748"
               border.width: 1
               implicitHeight: gamingCol.implicitHeight + Style.space(24)
+              visible: Boolean(rootWindow.pluginRoot && rootWindow.pluginRoot.isConnected && rootWindow.pluginRoot.capabilities.game_mode)
 
               Column {
                 id: gamingCol
@@ -334,6 +398,7 @@ FloatingWindow {
                   radius: 6
                   border.color: "#00e756"
                   border.width: 1
+                  visible: Boolean(rootWindow.pluginRoot && rootWindow.pluginRoot.capabilities.hardware_game_mode)
 
                   Item {
                     anchors.fill: parent
@@ -376,6 +441,29 @@ FloatingWindow {
                         color: "#00ff66"
                       }
                     }
+                  }
+                }
+
+                Item {
+                  width: parent.width
+                  height: Style.space(36)
+                  visible: !(rootWindow.pluginRoot && rootWindow.pluginRoot.capabilities.hardware_game_mode)
+
+                  Text {
+                    anchors.left: parent.left
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: (rootWindow.pluginRoot && rootWindow.pluginRoot.gameMode) ? "ON" : "OFF"
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.body
+                    font.bold: true
+                    color: (rootWindow.pluginRoot && rootWindow.pluginRoot.gameMode) ? "#00e756" : Commons.Color.muted
+                  }
+
+                  ToggleSwitch {
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    checked: Boolean(rootWindow.pluginRoot && rootWindow.pluginRoot.gameMode)
+                    onToggled: if (rootWindow.pluginRoot) rootWindow.pluginRoot.toggleGameMode()
                   }
                 }
               }
@@ -553,6 +641,7 @@ FloatingWindow {
               border.color: "#2d3748"
               border.width: 1
               implicitHeight: pollCol.implicitHeight + Style.space(24)
+              visible: Boolean(rootWindow.pluginRoot && rootWindow.pluginRoot.isConnected && rootWindow.pluginRoot.capabilities.polling_rates)
 
               Column {
                 id: pollCol
@@ -724,10 +813,10 @@ FloatingWindow {
                           width: Style.space(34)
                           height: Style.space(24)
                           radius: 3
-                          color: rootWindow.activeKeyCount > 0 ? "#143820" : "#1e293b"
+                          color: rootWindow.keyBgColor(modelData)
                           border.color: "#334155"
                           border.width: 1
-                          Text { anchors.centerIn: parent; text: modelData; font.pixelSize: 8; font.bold: true; color: Commons.Color.muted }
+                          Text { anchors.centerIn: parent; text: modelData; font.pixelSize: 8; font.bold: true; color: rootWindow.keyFgColor(modelData, Commons.Color.muted) }
                         }
                       }
                     }
@@ -741,10 +830,10 @@ FloatingWindow {
                           width: modelData === "⌫" ? Style.space(50) : Style.space(32)
                           height: Style.space(24)
                           radius: 3
-                          color: "#1e293b"
+                          color: rootWindow.keyBgColor(modelData)
                           border.color: "#334155"
                           border.width: 1
-                          Text { anchors.centerIn: parent; text: modelData; font.pixelSize: 9; color: Commons.Color.foreground }
+                          Text { anchors.centerIn: parent; text: modelData; font.pixelSize: 9; color: rootWindow.keyFgColor(modelData, Commons.Color.foreground) }
                         }
                       }
                     }
@@ -758,10 +847,10 @@ FloatingWindow {
                           width: modelData === "TAB" ? Style.space(44) : (modelData === "\\" ? Style.space(38) : Style.space(32))
                           height: Style.space(24)
                           radius: 3
-                          color: "#1e293b"
+                          color: rootWindow.keyBgColor(modelData)
                           border.color: "#334155"
                           border.width: 1
-                          Text { anchors.centerIn: parent; text: modelData; font.pixelSize: 9; color: Commons.Color.foreground }
+                          Text { anchors.centerIn: parent; text: modelData; font.pixelSize: 9; color: rootWindow.keyFgColor(modelData, Commons.Color.foreground) }
                         }
                       }
                     }
@@ -775,10 +864,10 @@ FloatingWindow {
                           width: modelData === "CAPS" ? Style.space(52) : (modelData === "ENTER" ? Style.space(50) : Style.space(32))
                           height: Style.space(24)
                           radius: 3
-                          color: (modelData === "CAPS" && rootWindow.pluginRoot && rootWindow.pluginRoot.capsLock) ? "#00e756" : "#1e293b"
+                          color: rootWindow.keyBgColor(modelData)
                           border.color: "#334155"
                           border.width: 1
-                          Text { anchors.centerIn: parent; text: modelData; font.pixelSize: 9; color: (modelData === "CAPS" && rootWindow.pluginRoot && rootWindow.pluginRoot.capsLock) ? "#000000" : Commons.Color.foreground }
+                          Text { anchors.centerIn: parent; text: modelData; font.pixelSize: 9; color: rootWindow.keyFgColor(modelData, Commons.Color.foreground) }
                         }
                       }
                     }
@@ -792,10 +881,10 @@ FloatingWindow {
                           width: modelData === "SHIFT" ? Style.space(64) : Style.space(32)
                           height: Style.space(24)
                           radius: 3
-                          color: "#1e293b"
+                          color: rootWindow.keyBgColor(modelData)
                           border.color: "#334155"
                           border.width: 1
-                          Text { anchors.centerIn: parent; text: modelData; font.pixelSize: 9; color: Commons.Color.foreground }
+                          Text { anchors.centerIn: parent; text: modelData; font.pixelSize: 9; color: rootWindow.keyFgColor(modelData, Commons.Color.foreground) }
                         }
                       }
                     }
@@ -809,10 +898,10 @@ FloatingWindow {
                           width: modelData === "SPACE" ? Style.space(190) : Style.space(42)
                           height: Style.space(24)
                           radius: 3
-                          color: "#1e293b"
+                          color: rootWindow.keyBgColor(modelData)
                           border.color: "#334155"
                           border.width: 1
-                          Text { anchors.centerIn: parent; text: modelData; font.pixelSize: 9; color: Commons.Color.foreground }
+                          Text { anchors.centerIn: parent; text: modelData; font.pixelSize: 9; color: rootWindow.keyFgColor(modelData, Commons.Color.foreground) }
                         }
                       }
                     }

@@ -112,18 +112,76 @@ BarWidget {
   property int pollingRate: 500
   property var capabilities: ({})
   property bool panelOpen: false
+  property bool controlCenterOpen: false
+  property string lastError: ""
+  property int pendingBrightness: -1
+  readonly property bool fastPolling: panelOpen || controlCenterOpen
 
   // Lock key states
   property bool capsLock: false
   property bool numLock: true
   property bool scrollLock: false
 
+  onFastPollingChanged: {
+    if (watchProc.running) {
+      watchProc.write(fastPolling ? "fast\n" : "slow\n")
+    }
+  }
+
   function close() {
     root.panelOpen = false
   }
 
   function refresh() {
-    if (!statusProc.running) statusProc.running = true
+    if (watchProc.running) {
+      watchProc.write("refresh\n")
+    } else {
+      watchProc.running = true
+    }
+  }
+
+  function applyStatusJson(text) {
+    try {
+      var data = JSON.parse(text || "{}")
+      root.isConnected = Boolean(data.connected)
+      if (data.active_device) {
+        root.rawDeviceName = data.active_device.name || "Razer Device"
+        root.capabilities = data.active_device.capabilities || {}
+      } else {
+        root.rawDeviceName = ""
+        root.capabilities = {}
+      }
+      if (data.state) {
+        if (root.pendingBrightness < 0 && !setBrightnessProc.running) {
+          root.brightness = data.state.brightness !== undefined ? data.state.brightness : 255
+        }
+        root.activeMode = data.state.mode || "static"
+        root.gameMode = Boolean(data.state.game_mode)
+        root.pollingRate = data.state.polling_rate || 500
+        if (data.state.lang) {
+          root.manualLang = data.state.lang
+        }
+      }
+      if (data.locks) {
+        root.capsLock = Boolean(data.locks.caps_lock)
+        root.numLock = Boolean(data.locks.num_lock)
+        root.scrollLock = Boolean(data.locks.scroll_lock)
+      }
+      if (data.error) {
+        root.lastError = String(data.error)
+      }
+    } catch (e) {}
+  }
+
+  function handleActionResult(text) {
+    try {
+      var res = JSON.parse(text || "{}")
+      if (res && res.success === false) {
+        root.lastError = res.error ? String(res.error) : "Action failed"
+      } else if (res && res.success === true) {
+        root.lastError = ""
+      }
+    } catch (e) {}
   }
 
   onPanelOpenChanged: {
@@ -134,47 +192,54 @@ BarWidget {
 
   function setBrightness(val) {
     brightness = val
+    if (setBrightnessProc.running) {
+      pendingBrightness = val
+      return
+    }
+    pendingBrightness = -1
     setBrightnessProc.command = [root.ctlPath, "set-brightness", String(val)]
     setBrightnessProc.running = true
   }
 
   function setMode(mode) {
+    if (setModeProc.running) return
     activeMode = mode
     setModeProc.command = [root.ctlPath, "set-mode", mode]
     setModeProc.running = true
   }
 
   function toggleGameMode() {
+    if (setGameModeProc.running) return
     gameMode = !gameMode
     setGameModeProc.command = [root.ctlPath, "set-game-mode", gameMode ? "on" : "off"]
     setGameModeProc.running = true
   }
 
   function setPollingRate(rate) {
+    if (setPollingProc.running) return
     pollingRate = rate
     setPollingProc.command = [root.ctlPath, "set-polling", String(rate)]
     setPollingProc.running = true
   }
 
   function setLanguage(l) {
+    if (setLangProc.running) return
     root.manualLang = l
     setLangProc.command = [root.ctlPath, "set-lang", l]
     setLangProc.running = true
   }
 
   function toggleCaps() {
-    toggleCapsProc.running = true
+    if (!toggleCapsProc.running) toggleCapsProc.running = true
   }
 
   function toggleNum() {
-    toggleNumProc.running = true
+    if (!toggleNumProc.running) toggleNumProc.running = true
   }
 
   function toggleScroll() {
-    toggleScrollProc.running = true
+    if (!toggleScrollProc.running) toggleScrollProc.running = true
   }
-
-  property bool controlCenterOpen: false
 
   function openControlCenter() {
     root.controlCenterOpen = true
@@ -196,64 +261,74 @@ BarWidget {
     }
   }
 
-  Component.onCompleted: refresh()
-
-  // Real-time dynamic polling: fast (300ms) when open, background (3000ms) when closed
-  Timer {
-    interval: root.panelOpen ? 300 : 3000
+  // --- Persistent Backend Watcher ---
+  Process {
+    id: watchProc
+    command: ["python3", root.ctlPath, "watch", "--fast", "0.6", "--slow", "3.0"]
     running: true
-    repeat: true
-    onTriggered: root.refresh()
+    stdinEnabled: true
+    onStarted: watchProc.write(root.fastPolling ? "fast\n" : "slow\n")
+    stdout: SplitParser {
+      onRead: data => root.applyStatusJson(data)
+    }
   }
 
-  // --- Backend Process Handlers ---
   Process {
-    id: statusProc
-    command: [root.ctlPath, "status"]
+    id: setBrightnessProc
     stdout: StdioCollector {
       waitForEnd: true
-      onStreamFinished: {
-        try {
-          var data = JSON.parse(text || "{}")
-          root.isConnected = Boolean(data.connected)
-          if (data.active_device) {
-            root.rawDeviceName = data.active_device.name || "Razer Device"
-            root.capabilities = data.active_device.capabilities || {}
-          } else {
-            root.rawDeviceName = ""
-            root.capabilities = {}
-          }
-          if (data.state) {
-            root.brightness = data.state.brightness !== undefined ? data.state.brightness : 255
-            root.activeMode = data.state.mode || "static"
-            root.gameMode = Boolean(data.state.game_mode)
-            root.pollingRate = data.state.polling_rate || 500
-            if (data.state.lang) {
-              root.manualLang = data.state.lang
-            }
-          }
-          if (data.locks) {
-            root.capsLock = Boolean(data.locks.caps_lock)
-            root.numLock = Boolean(data.locks.num_lock)
-            root.scrollLock = Boolean(data.locks.scroll_lock)
-          }
-        } catch (e) {}
+      onStreamFinished: root.handleActionResult(text)
+    }
+    onExited: {
+      if (root.pendingBrightness >= 0) {
+        var nextVal = root.pendingBrightness
+        root.pendingBrightness = -1
+        root.setBrightness(nextVal)
       }
     }
   }
 
-  Process { id: setBrightnessProc }
-  Process { id: setModeProc }
-  Process { id: setGameModeProc }
-  Process { id: setPollingProc }
-  Process { id: setLangProc }
+  Process {
+    id: setModeProc
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: root.handleActionResult(text)
+    }
+  }
+
+  Process {
+    id: setGameModeProc
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: root.handleActionResult(text)
+    }
+  }
+
+  Process {
+    id: setPollingProc
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: root.handleActionResult(text)
+    }
+  }
+
+  Process {
+    id: setLangProc
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: root.handleActionResult(text)
+    }
+  }
 
   Process {
     id: toggleCapsProc
     command: [root.ctlPath, "toggle-caps"]
     stdout: StdioCollector {
       waitForEnd: true
-      onStreamFinished: root.refresh()
+      onStreamFinished: {
+        root.handleActionResult(text)
+        root.refresh()
+      }
     }
   }
 
@@ -262,7 +337,10 @@ BarWidget {
     command: [root.ctlPath, "toggle-num"]
     stdout: StdioCollector {
       waitForEnd: true
-      onStreamFinished: root.refresh()
+      onStreamFinished: {
+        root.handleActionResult(text)
+        root.refresh()
+      }
     }
   }
 
@@ -271,7 +349,10 @@ BarWidget {
     command: [root.ctlPath, "toggle-scroll"]
     stdout: StdioCollector {
       waitForEnd: true
-      onStreamFinished: root.refresh()
+      onStreamFinished: {
+        root.handleActionResult(text)
+        root.refresh()
+      }
     }
   }
 
@@ -322,6 +403,11 @@ BarWidget {
     bar: root.bar
     owner: root
     open: root.panelOpen
+    onVisibleChanged: {
+      if (!visible && root.panelOpen) {
+        root.panelOpen = false
+      }
+    }
     contentWidth: popupPanel.fittedContentWidth(Style.space(320))
     contentHeight: popupPanel.fittedContentHeight(contentColumn.implicitHeight)
 
@@ -363,6 +449,27 @@ BarWidget {
             font.pixelSize: Style.font.caption
             color: root.isConnected ? "#00e756" : Commons.Color.muted
           }
+        }
+      }
+
+      Rectangle {
+        width: parent.width
+        height: errorText.implicitHeight + Style.space(10)
+        radius: Style.radius(6)
+        color: Qt.rgba(0.95, 0.25, 0.25, 0.16)
+        border.color: Qt.rgba(0.95, 0.35, 0.35, 0.5)
+        border.width: 1
+        visible: root.lastError !== ""
+
+        Text {
+          id: errorText
+          anchors.fill: parent
+          anchors.margins: Style.space(5)
+          text: root.lastError
+          font.family: Style.font.family
+          font.pixelSize: Style.font.caption
+          color: "#ff6b6b"
+          wrapMode: Text.WordWrap
         }
       }
 
