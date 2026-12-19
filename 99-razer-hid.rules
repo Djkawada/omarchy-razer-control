@@ -1,2 +1,0 @@
-# Razer USB HID Device Access for Non-Root Users (managed via systemd uaccess ACLs)
-KERNEL=="hidraw*", ATTRS{idVendor}=="1532", TAG+="uaccess"

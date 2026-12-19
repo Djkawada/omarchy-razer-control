@@ -213,29 +213,21 @@ def send_razer_packet(hidraw_path, report_bytes):
         except Exception:
             return False
 
-def get_razer_hidraw_nodes():
-    """Returns all /dev/hidraw* device nodes that belong to Razer (vendor 0x1532)."""
-    nodes = []
-    for hidraw in sorted(glob.glob("/sys/class/hidraw/hidraw*")):
-        uevent_path = os.path.join(hidraw, "device", "uevent")
-        if not os.path.exists(uevent_path):
-            continue
-        try:
-            with open(uevent_path, "r") as f:
-                content = f.read()
-            for line in content.splitlines():
-                if line.startswith("HID_ID="):
-                    parts = line.split("=")[1].split(":")
-                    if len(parts) >= 3 and parts[1].lower().lstrip("0").zfill(4) == "1532":
-                        dev_name = os.path.basename(hidraw)
-                        nodes.append(f"/dev/{dev_name}")
-                        break
-        except Exception:
-            continue
-    return nodes
+def get_target_hidraw_node(device_id=None):
+    """Returns the single /dev/hidraw* node for the selected supported device."""
+    devices = scan_razer_devices()
+    if not devices:
+        return None
+    if device_id:
+        target = str(device_id).lower().lstrip("0").zfill(4)
+        for dev in devices:
+            if dev.get("productId", "").lower() == target:
+                return dev.get("hidraw")
+        return None
+    return devices[0].get("hidraw")
 
 def scan_razer_devices():
-    """Scans system for connected Razer USB HID devices."""
+    """Scans system for connected, supported Razer USB HID devices."""
     detected = []
     
     # Check /sys/class/hidraw/*
@@ -261,19 +253,8 @@ def scan_razer_devices():
                         vendor = parts[1].lower().lstrip("0").zfill(4)
                         product = parts[2].lower().lstrip("0").zfill(4)
             
-            if vendor == "1532" and product:
-                db_info = RAZER_DEVICES_DB.get(product, {
-                    "name": f"Périphérique Razer (0x{product})",
-                    "type": "keyboard",
-                    "family": "Razer",
-                    "capabilities": {
-                        "brightness": True,
-                        "rgb": False,
-                        "modes": ["static", "breathing", "off"],
-                        "game_mode": True,
-                        "polling_rates": [125, 500, 1000]
-                    }
-                })
+            if vendor == "1532" and product and product in RAZER_DEVICES_DB:
+                db_info = RAZER_DEVICES_DB[product]
                 
                 detected.append({
                     "name": db_info["name"],
@@ -337,7 +318,7 @@ def cmd_status():
     }
     print(json.dumps(result, indent=2))
 
-def cmd_set_brightness(val):
+def cmd_set_brightness(val, device_id=None):
     val = max(0, min(255, int(val)))
     state = load_cached_state()
     state["brightness"] = val
@@ -349,14 +330,14 @@ def cmd_set_brightness(val):
     pkt2 = build_razer_report(0x03, 0x02, 0x02, [0x01, 0x01 if val > 0 else 0x00])
     
     success = False
-    for hid in get_razer_hidraw_nodes():
+    hid = get_target_hidraw_node(device_id)
+    if hid:
         s1 = send_razer_packet(hid, pkt1)
         s2 = send_razer_packet(hid, pkt2)
-        if s1 or s2:
-            success = True
-    print(json.dumps({"success": success, "brightness": val}))
+        success = bool(s1 or s2)
+    print(json.dumps({"success": success, "brightness": val, "hidraw": hid}))
 
-def cmd_set_mode(mode):
+def cmd_set_mode(mode, device_id=None):
     if mode not in ["static", "breathing", "off"]:
         mode = "static"
     state = load_cached_state()
@@ -371,12 +352,12 @@ def cmd_set_mode(mode):
         pkt = build_razer_report(0x03, 0x01, 0x03, [0x01, 0x00, 0x00])
         
     success = False
-    for hid in get_razer_hidraw_nodes():
-        if send_razer_packet(hid, pkt):
-            success = True
-    print(json.dumps({"success": success, "mode": mode}))
+    hid = get_target_hidraw_node(device_id)
+    if hid:
+        success = bool(send_razer_packet(hid, pkt))
+    print(json.dumps({"success": success, "mode": mode, "hidraw": hid}))
 
-def cmd_set_game_mode(enabled):
+def cmd_set_game_mode(enabled, device_id=None):
     is_on = (str(enabled).lower() in ("1", "true", "on", "yes"))
     state = load_cached_state()
     state["game_mode"] = is_on
@@ -384,12 +365,12 @@ def cmd_set_game_mode(enabled):
     
     pkt = build_razer_report(0x03, 0x04, 0x02, [0x00, 0x01 if is_on else 0x00])
     success = False
-    for hid in get_razer_hidraw_nodes():
-        if send_razer_packet(hid, pkt):
-            success = True
-    print(json.dumps({"success": success, "game_mode": is_on}))
+    hid = get_target_hidraw_node(device_id)
+    if hid:
+        success = bool(send_razer_packet(hid, pkt))
+    print(json.dumps({"success": success, "game_mode": is_on, "hidraw": hid}))
 
-def cmd_set_polling(hz):
+def cmd_set_polling(hz, device_id=None):
     try:
         hz = int(hz)
     except (ValueError, TypeError):
@@ -408,14 +389,14 @@ def cmd_set_polling(hz):
     
     pkt = build_razer_report(0x00, 0x05, 0x01, [rate_code])
     success = False
-    for hid in get_razer_hidraw_nodes():
-        if send_razer_packet(hid, pkt):
-            success = True
-    print(json.dumps({"success": success, "polling_rate": hz}))
+    hid = get_target_hidraw_node(device_id)
+    if hid:
+        success = bool(send_razer_packet(hid, pkt))
+    print(json.dumps({"success": success, "polling_rate": hz, "hidraw": hid}))
 
 HIDIOCSOUTPUT_2 = 0xc002480b
 
-def set_hardware_leds(num_lock=True, caps_lock=False, scroll_lock=False):
+def set_hardware_leds(num_lock=True, caps_lock=False, scroll_lock=False, device_id=None):
     bitmask = 0
     if num_lock:
         bitmask |= 0x01
@@ -425,18 +406,18 @@ def set_hardware_leds(num_lock=True, caps_lock=False, scroll_lock=False):
         bitmask |= 0x04
         
     buf = bytearray([0x00, bitmask])
-    success = False
-    for path in get_razer_hidraw_nodes():
+    path = get_target_hidraw_node(device_id)
+    if not path:
+        return False
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_NONBLOCK)
         try:
-            fd = os.open(path, os.O_RDWR | os.O_NONBLOCK)
-            try:
-                fcntl.ioctl(fd, HIDIOCSOUTPUT_2, buf)
-                success = True
-            finally:
-                os.close(fd)
-        except Exception:
-            pass
-    return success
+            fcntl.ioctl(fd, HIDIOCSOUTPUT_2, buf)
+            return True
+        finally:
+            os.close(fd)
+    except Exception:
+        return False
 
 def find_razer_event_nodes():
     nodes = []
@@ -476,7 +457,7 @@ def inject_key_event(key_code):
             pass
     return success
 
-def cmd_toggle_key(key_name):
+def cmd_toggle_key(key_name, device_id=None):
     # Linux input-event-codes: KEY_CAPSLOCK=58, KEY_NUMLOCK=69, KEY_SCROLLLOCK=70, KEY_INSERT=110
     key_codes = {
         "Caps_Lock": 58,
@@ -494,7 +475,7 @@ def cmd_toggle_key(key_name):
         
     time.sleep(0.08)
     locks = get_lock_states()
-    set_hardware_leds(locks["num_lock"], locks["caps_lock"], locks["scroll_lock"])
+    set_hardware_leds(locks["num_lock"], locks["caps_lock"], locks["scroll_lock"], device_id=device_id)
     print(json.dumps({"success": success, "key": key_name, "locks": locks}))
 
 def cmd_set_lang(lang):
@@ -563,40 +544,52 @@ def cmd_watch(fast_interval=0.6, slow_interval=3.0):
                 break
 
 def main():
-    if len(sys.argv) < 2 or sys.argv[1] == "status":
+    args = sys.argv[1:]
+    device_id = None
+    filtered = []
+    i = 0
+    while i < len(args):
+        if args[i] == "--device" and i + 1 < len(args):
+            device_id = args[i + 1]
+            i += 2
+        else:
+            filtered.append(args[i])
+            i += 1
+
+    if not filtered or filtered[0] == "status":
         cmd_status()
-    elif sys.argv[1] == "watch":
+    elif filtered[0] == "watch":
         fast = 0.6
         slow = 3.0
-        i = 2
-        while i + 1 < len(sys.argv):
-            if sys.argv[i] == "--fast":
-                fast = float(sys.argv[i + 1])
-            elif sys.argv[i] == "--slow":
-                slow = float(sys.argv[i + 1])
-            i += 2
+        j = 1
+        while j + 1 < len(filtered):
+            if filtered[j] == "--fast":
+                fast = float(filtered[j + 1])
+            elif filtered[j] == "--slow":
+                slow = float(filtered[j + 1])
+            j += 2
         try:
             cmd_watch(fast_interval=fast, slow_interval=slow)
         except KeyboardInterrupt:
             pass
-    elif sys.argv[1] == "set-brightness" and len(sys.argv) > 2:
-        cmd_set_brightness(sys.argv[2])
-    elif sys.argv[1] == "set-mode" and len(sys.argv) > 2:
-        cmd_set_mode(sys.argv[2])
-    elif sys.argv[1] == "set-game-mode" and len(sys.argv) > 2:
-        cmd_set_game_mode(sys.argv[2])
-    elif sys.argv[1] == "set-polling" and len(sys.argv) > 2:
-        cmd_set_polling(sys.argv[2])
-    elif sys.argv[1] == "set-lang" and len(sys.argv) > 2:
-        cmd_set_lang(sys.argv[2])
-    elif sys.argv[1] == "toggle-caps":
-        cmd_toggle_key("Caps_Lock")
-    elif sys.argv[1] == "toggle-num":
-        cmd_toggle_key("Num_Lock")
-    elif sys.argv[1] == "toggle-scroll":
-        cmd_toggle_key("Scroll_Lock")
+    elif filtered[0] == "set-brightness" and len(filtered) > 1:
+        cmd_set_brightness(filtered[1], device_id=device_id)
+    elif filtered[0] == "set-mode" and len(filtered) > 1:
+        cmd_set_mode(filtered[1], device_id=device_id)
+    elif filtered[0] == "set-game-mode" and len(filtered) > 1:
+        cmd_set_game_mode(filtered[1], device_id=device_id)
+    elif filtered[0] == "set-polling" and len(filtered) > 1:
+        cmd_set_polling(filtered[1], device_id=device_id)
+    elif filtered[0] == "set-lang" and len(filtered) > 1:
+        cmd_set_lang(filtered[1])
+    elif filtered[0] == "toggle-caps":
+        cmd_toggle_key("Caps_Lock", device_id=device_id)
+    elif filtered[0] == "toggle-num":
+        cmd_toggle_key("Num_Lock", device_id=device_id)
+    elif filtered[0] == "toggle-scroll":
+        cmd_toggle_key("Scroll_Lock", device_id=device_id)
     else:
-        print("Usage: razer-ctl.py [status|set-brightness <val>|set-mode <mode>|set-game-mode <on/off>|set-polling <125/500/1000>|set-lang <fr/en/ja>|toggle-caps|toggle-num|toggle-scroll]")
+        print("Usage: razer-ctl.py [--device <pid>] [status|set-brightness <val>|set-mode <mode>|set-game-mode <on/off>|set-polling <125/500/1000>|set-lang <fr/en/ja>|toggle-caps|toggle-num|toggle-scroll]")
 
 if __name__ == "__main__":
     main()

@@ -51,8 +51,8 @@ Full automatic detection and manual one-click switching between:
 Allow your user account to communicate with Razer HID devices without needing `root` / `sudo`:
 
 ```bash
-# Copy udev rule
-sudo cp 99-razer-hid.rules /etc/udev/rules.d/99-razer-hid.rules
+# Copy udev rule (numbered 70 so it runs before systemd 73-seat-late.rules)
+sudo cp 70-razer-hid.rules /etc/udev/rules.d/70-razer-hid.rules
 
 # Reload udev rules
 sudo udevadm control --reload-rules && sudo udevadm trigger
@@ -83,7 +83,7 @@ To remove the plugin from your Omarchy desktop:
 rm -rf ~/.config/omarchy/plugins/com.github.djkawada.razer-control
 
 # 2. (Optional) Remove the udev rule
-sudo rm -f /etc/udev/rules.d/99-razer-hid.rules && sudo udevadm control --reload-rules
+sudo rm -f /etc/udev/rules.d/70-razer-hid.rules /etc/udev/rules.d/99-razer-hid.rules && sudo udevadm control --reload-rules
 
 # 3. Reload Omarchy shell
 omarchy restart shell
